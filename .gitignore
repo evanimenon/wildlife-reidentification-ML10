@@ -1,0 +1,14 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+.venv/
+.env
+*.npy
+*.npz
+*.zip
+*.csv
+*.jpg
+*.jpeg
+*.png
+train_images_hyena/
+train_images_leopard/
