@@ -1,6 +1,6 @@
 """Build a Kaggle submission CSV from any harness method + new_individual policy.
 
-    python3 experiments/make_submission.py            # writes submission_v2.csv
+    python3 experiments/make_submission.py v3         # writes submission_v3.csv
 
 How the policy is fitted for the real test set: the policy needs labelled
 queries (known and new animals) to learn from. We take the harness splits of
@@ -88,6 +88,18 @@ def write(preds, name, data=None):
     print(f"Wrote {out} ({len(sample)} rows, format checks passed)")
 
 
+def versions():
+    """Every submitted model, so each Kaggle CSV can be regenerated exactly."""
+    from representations import combo_method
+    return {
+        # v2: raw MiewID cosine, no viewpoint bonus, probability-ranked new_individual.
+        "v2": R.cosine_method(bonus=0.0),
+        # v3: 0.7 * cosine(PCA-1024, partial whitening a=0.25) + 0.3 * cosine(PCA-512 -> LDA).
+        "v3": combo_method(k_pca=1024, power=0.25, k_lda=512, w_pca=0.7),
+    }
+
+
 if __name__ == "__main__":
+    version = sys.argv[1] if len(sys.argv) > 1 else "v3"
     data = R.load()
-    write(predict(R.cosine_method(bonus=0.0), data=data), "submission_v2.csv", data=data)
+    write(predict(versions()[version], data=data), f"submission_{version}.csv", data=data)
