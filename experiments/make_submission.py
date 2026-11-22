@@ -23,12 +23,18 @@ def fit_policy(method, policy_cls, train, X, species, pi, how, seeds):
     """Fit the policy on simulated queries pooled over several training splits."""
     all_ids = np.sort(train.loc[train.species == species, "identity"].unique())
     col = {v: i for i, v in enumerate(all_ids)}
-    S, truth, labels, is_new, n_gal = [], [], [], [], []
+    S, truth, labels, is_new, n_gal, extras = [], [], [], [], [], []
     for seed in seeds:
         sp = R.make_split(train, species, seed)
-        ids, sc = method(R.MethodContext(species, X, train, sp.gallery, sp.queries))
+        ids, sc, *rest = method(R.MethodContext(species, X, train, sp.gallery, sp.queries))
+        cols = [col[i] for i in ids]
         full = np.full((len(sc), len(all_ids)), -np.inf, dtype=np.float32)
-        full[:, [col[i] for i in ids]] = sc
+        full[:, cols] = sc
+        ex = {}
+        for k, v in (rest[0] if rest else {}).items():  # extra evidence, padded to all animals
+            ex[k] = np.zeros(full.shape, dtype=np.float32)
+            ex[k][:, cols] = v
+        extras.append(ex)
         lab = train.loc[sp.queries, "identity"].to_numpy(dtype=str)
         S.append(full)
         labels.append(np.char.add(lab, f"#s{seed}"))  # same animal in another split = separate group
@@ -40,8 +46,9 @@ def fit_policy(method, policy_cls, train, X, species, pi, how, seeds):
     n_gallery = np.rint(np.mean([g[0] for g in n_gal], axis=0)).astype(int)
     labels = np.concatenate(labels)
     truth_known = np.array([l.split("#s")[0] for l in labels])
+    extra = {k: np.vstack([e[k] for e in extras]) for k in extras[0]}
     return policy_cls(pi, how).fit(np.vstack(S), all_ids, np.concatenate(truth),
-                                   np.concatenate(is_new), truth_known, n_gallery)
+                                   np.concatenate(is_new), truth_known, n_gallery, extra=extra)
 
 
 def predict(method, policy_cls=ProbabilityPolicy, pi=R.HEADLINE["pi"], how=R.HEADLINE["how"],
@@ -53,9 +60,9 @@ def predict(method, policy_cls=ProbabilityPolicy, pi=R.HEADLINE["pi"], how=R.HEA
         pol = fit_policy(method, policy_cls, train, X, species, pi, how, seeds)
         g = train.index[train.species == species].to_numpy()
         q = test.index[test.species == species].to_numpy()
-        ids, sc = method(R.MethodContext(species, X, meta, g, q))
+        ids, sc, *rest = method(R.MethodContext(species, X, meta, g, q))
         n_gallery = train.loc[g, "identity"].value_counts().reindex(ids).to_numpy(int)
-        scores, p_new = pol.apply(sc, ids, n_gallery)
+        scores, p_new = pol.apply(sc, ids, n_gallery, extra=rest[0] if rest else {})
         n_first = 0
         for row, image_id, pn in zip(scores, test.loc[q, "id"], p_new):
             top = np.argsort(-row, kind="stable")[:5]
@@ -91,11 +98,17 @@ def write(preds, name, data=None):
 def versions():
     """Every submitted model, so each Kaggle CSV can be regenerated exactly."""
     from representations import combo_method
+    from sift_match import sift_method
+    from transductive import transductive_method
     return {
         # v2: raw MiewID cosine, no viewpoint bonus, probability-ranked new_individual.
         "v2": R.cosine_method(bonus=0.0),
         # v3: 0.7 * cosine(PCA-1024, partial whitening a=0.25) + 0.3 * cosine(PCA-512 -> LDA).
         "v3": combo_method(k_pca=1024, power=0.25, k_lda=512, w_pca=0.7),
+        # v4: v3 similarity + links between test photos (3 nearest test photos) + SIFT/RANSAC
+        #     inlier counts for the top-10 candidates, all fed to the v2 ranking policy.
+        "v4": sift_method(transductive_method(k_pca=1024, power=0.25, k_lda=512, w_pca=0.7, n_neigh=3),
+                          k=10, m=3),
     }
 
 

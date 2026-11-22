@@ -135,13 +135,33 @@ if __name__ == "__main__":
 
 
 # ---------------------------------------------------------------- round 2
-def combo_method(k_pca=1024, power=0.25, k_lda=512, w_pca=0.5):
-    """Similarity = w_pca * whitened-PCA cosine + (1 - w_pca) * LDA cosine."""
+def combo_similarity(ctx, k_pca=1024, power=0.25, k_lda=512, w_pca=0.5):
+    """Photo-level similarity (queries x gallery photos) = w_pca * PCA-whitened + (1 - w_pca) * LDA cosine."""
+    f = fit_pca(ctx.X, ctx.gallery, k_pca, power)
+    g = fit_lda(ctx.X, ctx.gallery, ctx.gallery_labels, k_lda)
+    return w_pca * (f(ctx.queries) @ f(ctx.gallery).T) + (1 - w_pca) * (g(ctx.queries) @ g(ctx.gallery).T)
+
+
+def combo_method(k_pca=1024, power=0.25, k_lda=512, w_pca=0.5, view_features=False):
+    """Similarity = w_pca * whitened-PCA cosine + (1 - w_pca) * LDA cosine, max per animal.
+
+    view_features=True also returns, per (query, animal):
+      extra["has_view"]   1 if the gallery holds a photo of that animal from the query's viewpoint
+      extra["view_score"] best similarity among those same-viewpoint photos (0 if none)
+    so the ranking policy can tell "weak match" from "never seen from this side".
+    """
     def method(ctx):
-        f = fit_pca(ctx.X, ctx.gallery, k_pca, power)
-        g = fit_lda(ctx.X, ctx.gallery, ctx.gallery_labels, k_lda)
-        S = w_pca * (f(ctx.queries) @ f(ctx.gallery).T) + (1 - w_pca) * (g(ctx.queries) @ g(ctx.gallery).T)
-        return R.max_per_identity(S, ctx.gallery_labels)
+        S = combo_similarity(ctx, k_pca, power, k_lda, w_pca)
+        identities, scores = R.max_per_identity(S, ctx.gallery_labels)
+        if not view_features:
+            return identities, scores
+        qv = ctx.meta.loc[ctx.queries, "viewpoint"].to_numpy(dtype=str)
+        gv = ctx.meta.loc[ctx.gallery, "viewpoint"].to_numpy(dtype=str)
+        same = (qv[:, None] == gv[None, :]) & (qv[:, None] != "unk")
+        _, view_score = R.max_per_identity(np.where(same, S, -np.inf), ctx.gallery_labels)
+        has_view = np.isfinite(view_score)
+        return identities, scores, {"has_view": has_view.astype(np.float32),
+                                    "view_score": np.where(has_view, view_score, 0.0).astype(np.float32)}
     return method
 
 

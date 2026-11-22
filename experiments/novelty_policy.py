@@ -46,19 +46,40 @@ def _sorted_top(scores, k):
     return order, np.take_along_axis(scores, order, axis=1)
 
 
-def query_features(scores, n_gallery):
-    """Per query: best score, gap to 2nd, gap to the mean of 2nd-6th, log photos of best match."""
+def query_features(scores, n_gallery, extra=None):
+    """Per query: best score, gap to 2nd, gap to the mean of 2nd-6th, log photos of best match.
+
+    With SIFT evidence: strongest keypoint match among the top-K candidates, and for the best one.
+    """
     order, top = _sorted_top(scores, 6)
-    return np.column_stack([
+    cols = [
         top[:, 0],
         top[:, 0] - top[:, 1],
         top[:, 0] - top[:, 1:6].mean(axis=1),
         np.log1p(n_gallery[order[:, 0]]),
-    ])
+    ]
+    if extra and "sift" in extra:
+        korder, _ = _sorted_top(scores, TOP_K)
+        sift = np.log1p(np.take_along_axis(extra["sift"], korder, axis=1))
+        cols += [sift.max(axis=1), sift[:, 0]]
+    if extra and "has_view" in extra:
+        korder, _ = _sorted_top(scores, TOP_K)
+        hv = np.take_along_axis(extra["has_view"], korder, axis=1)
+        vs = np.take_along_axis(extra["view_score"], korder, axis=1)
+        best_view = np.where(hv > 0, vs, -1).max(axis=1)
+        cols += [hv[:, 0], hv.mean(axis=1), np.maximum(best_view, 0), (best_view < 0).astype(float)]
+    for key in sorted(k for k in (extra or {}) if k not in ("sift", "has_view", "view_score")):
+        korder, _ = _sorted_top(scores, TOP_K)
+        v = np.take_along_axis(extra[key], korder, axis=1)
+        cols += [v[:, 0], v.max(axis=1)]  # generic extra evidence: at best candidate, and strongest
+    return np.column_stack(cols)
 
 
-def candidate_features(scores, n_gallery, k=TOP_K):
-    """Per (query, candidate): score, gap to best, log rank, log photos, gap to next candidate."""
+def candidate_features(scores, n_gallery, k=TOP_K, extra=None):
+    """Per (query, candidate): score, gap to best, log rank, log photos, gap to next candidate.
+
+    With SIFT evidence: the candidate's keypoint match strength and its gap to the best one.
+    """
     order, top = _sorted_top(scores, k + 1)
     order, nxt, top = order[:, :k], top[:, 1:k + 1], top[:, :k]
     rank = np.broadcast_to(np.arange(1, k + 1), top.shape)
@@ -69,42 +90,69 @@ def candidate_features(scores, n_gallery, k=TOP_K):
         np.log1p(n_gallery[order]),
         top - nxt,
     ], axis=-1)
-    return order, feats  # feats: (queries, k, 5)
+    if extra and "sift" in extra:
+        sift = np.log1p(np.take_along_axis(extra["sift"], order, axis=1))
+        feats = np.concatenate([feats, np.stack([sift, sift.max(axis=1, keepdims=True) - sift], -1)], -1)
+    if extra and "has_view" in extra:
+        hv = np.take_along_axis(extra["has_view"], order, axis=1)
+        vs = np.take_along_axis(extra["view_score"], order, axis=1)
+        feats = np.concatenate([feats, np.stack([hv, hv * vs, hv * (top - vs)], -1)], -1)
+    for key in sorted(k for k in (extra or {}) if k not in ("sift", "has_view", "view_score")):
+        v = np.take_along_axis(extra[key], order, axis=1)
+        feats = np.concatenate([feats, v[..., None]], -1)
+    return order, feats  # feats: (queries, k, 5 or 7)
 
 
 def _model():
     return make_pipeline(StandardScaler(), LogisticRegression(C=1.0, max_iter=2000))
 
 
+def _fit(pipeline, X, y, w):
+    """Fit a sklearn pipeline with sample weights passed to its final step."""
+    return pipeline.fit(X, y, **{f"{pipeline.steps[-1][0]}__sample_weight": w})
+
+
 class ProbabilityPolicy:
+    model_fn = staticmethod(lambda: _model())
+
     def __init__(self, pi, how):
         self.pi, self.how = pi, how
 
-    def fit(self, scores, identities, truth, is_new, labels, n_gallery):
+    def fit(self, scores, identities, truth, is_new, labels, n_gallery, extra=None):
         # Weights: new animals sum to pi, known to 1 - pi; within each, per R.group_weights.
         w = np.zeros(len(truth))
         w[is_new] = self.pi * R.group_weights(labels[is_new], self.how)
         w[~is_new] = (1 - self.pi) * R.group_weights(labels[~is_new], self.how)
         w *= len(w)  # sklearn is happier with weights around 1
 
-        self.new_model = _model().fit(query_features(scores, n_gallery), is_new,
-                                      logisticregression__sample_weight=w)
+        self.new_model = _fit(self.model_fn(), query_features(scores, n_gallery, extra), is_new, w)
 
         known = ~is_new
-        order, feats = candidate_features(scores[known], n_gallery)
+        order, feats = candidate_features(scores[known], n_gallery,
+                                          extra={k: v[known] for k, v in (extra or {}).items()})
         correct = identities[order] == labels[known][:, None]
         wk = np.repeat(R.group_weights(labels[known], self.how) * known.sum(), order.shape[1])
-        self.cand_model = _model().fit(feats.reshape(-1, feats.shape[-1]), correct.ravel(),
-                                       logisticregression__sample_weight=wk)
+        self.cand_model = _fit(self.model_fn(), feats.reshape(-1, feats.shape[-1]), correct.ravel(), wk)
         return self
 
-    def apply(self, scores, identities, n_gallery):
-        p_new = self.new_model.predict_proba(query_features(scores, n_gallery))[:, 1]
-        order, feats = candidate_features(scores, n_gallery)
+    def apply(self, scores, identities, n_gallery, extra=None):
+        p_new = self.new_model.predict_proba(query_features(scores, n_gallery, extra))[:, 1]
+        order, feats = candidate_features(scores, n_gallery, extra=extra)
         q = self.cand_model.predict_proba(feats.reshape(-1, feats.shape[-1]))[:, 1].reshape(order.shape)
         out = np.full(scores.shape, -1.0)  # animals outside the top-K never make the top 5
         np.put_along_axis(out, order, (1 - p_new)[:, None] * q, axis=1)
         return out, p_new
+
+
+def _boosted():
+    from sklearn.ensemble import HistGradientBoostingClassifier
+    return make_pipeline(HistGradientBoostingClassifier(
+        max_iter=200, learning_rate=0.05, max_leaf_nodes=15, min_samples_leaf=40, l2_regularization=1.0))
+
+
+class BoostedPolicy(ProbabilityPolicy):
+    """Same features, gradient-boosted trees instead of logistic regression (captures interactions)."""
+    model_fn = staticmethod(_boosted)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,174 @@
+"""Step 5: SIFT keypoint matching as extra evidence for re-ranking.
+
+Each photo comes with up to 500 SIFT keypoints: an (x, y) position and a
+128-number description of the local texture (e.g. one spot or rosette).
+Two photos of the same animal from the same side should share many spots in
+the same spatial arrangement; two different animals should not.
+
+Matching one pair of photos (classical pipeline, allowed by the rules):
+  1. Nearest-neighbour matching of descriptors (OpenCV brute force, L2).
+  2. Lowe's ratio test: keep a match only if the best neighbour is clearly
+     better than the second best (distance < RATIO x second distance).
+     This removes ambiguous matches on repetitive fur texture.
+  3. Geometric verification with RANSAC: fit a similarity transform
+     (rotation + scale + translation) to the matched positions and count the
+     matches consistent with it ("inliers"). Random matches do not agree on
+     one transform, so inliers measure real correspondence.
+
+Probe on same-side training pairs (ratio 0.8, 10px): >= 10 inliers for 28% of
+same-animal pairs vs 4% of the most confusable different-animal pairs.
+So SIFT is rarely conclusive, but strong evidence when it fires.
+
+Re-ranking: for every query, take the top-K candidate animals from the global
+features, match the query against the M most similar gallery photos of each
+candidate, and keep the best inlier count per candidate. The counts are given
+to the v2 probability policy as extra features, which learns how much to trust
+them (on calibration queries only).
+
+Pair results are cached on disk (projectwild3/cache/), so every pair is only
+matched once across seeds, experiments and the final submission.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from functools import lru_cache
+from multiprocessing import Pool
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import reid_eval as R  # noqa: E402
+
+RATIO = 0.8
+RANSAC_PX = 10.0
+SIFT_ROOT = R.data_dir().parent  # folder holding sift_features_{train,test}.npz
+CACHE_DIR = SIFT_ROOT / "cache"
+
+
+# ----------------------------------------------------------------- one pair
+@lru_cache(maxsize=2500)
+def _load(image_id: str):
+    """(xy, desc) of one photo. Works with the .npz file or an unzipped .npz folder."""
+    part = "train" if image_id.startswith("tr") else "test"
+    path = SIFT_ROOT / f"sift_features_{part}.npz"
+    if path.is_dir():
+        xy, desc = np.load(path / f"{image_id}_xy.npy"), np.load(path / f"{image_id}_desc.npy")
+    else:
+        z = _npz(part)
+        xy, desc = z[f"{image_id}_xy"], z[f"{image_id}_desc"]
+    return xy.astype(np.float32), desc.astype(np.float32)
+
+
+@lru_cache(maxsize=2)
+def _npz(part):
+    return np.load(SIFT_ROOT / f"sift_features_{part}.npz")
+
+
+_matcher = None
+
+
+def match_pair(a: str, b: str) -> tuple[int, int]:
+    """Return (ratio-test matches, RANSAC inliers) for photo a -> photo b."""
+    global _matcher
+    if _matcher is None:
+        _matcher = cv2.BFMatcher(cv2.NORM_L2)
+    (xa, da), (xb, db) = _load(a), _load(b)
+    if len(da) < 2 or len(db) < 2:
+        return 0, 0
+    good = [p[0] for p in _matcher.knnMatch(da, db, k=2)
+            if len(p) == 2 and p[0].distance < RATIO * p[1].distance]
+    if len(good) < 4:
+        return len(good), 0
+    pa = xa[[g.queryIdx for g in good]]
+    pb = xb[[g.trainIdx for g in good]]
+    _, inl = cv2.estimateAffinePartial2D(pa, pb, method=cv2.RANSAC, ransacReprojThreshold=RANSAC_PX)
+    return len(good), int(inl.sum()) if inl is not None else 0
+
+
+def _work(job):
+    q, gallery_ids = job
+    cv2.setNumThreads(1)
+    return [(q, g, *match_pair(q, g)) for g in gallery_ids]
+
+
+# -------------------------------------------------------------------- cache
+class PairCache:
+    def __init__(self):
+        self.path = CACHE_DIR / f"sift_pairs_r{RATIO}_t{RANSAC_PX:g}.npz"
+        self.d: dict[tuple[str, str], int] = {}
+        if self.path.exists():
+            z = np.load(self.path)
+            self.d = dict(zip(zip(z["a"].tolist(), z["b"].tolist()), z["inliers"].tolist()))
+
+    def save(self):
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        keys = list(self.d)
+        tmp = self.path.with_suffix(".tmp.npz")
+        np.savez(tmp, a=np.array([k[0] for k in keys]), b=np.array([k[1] for k in keys]),
+                 inliers=np.array(list(self.d.values()), dtype=np.int16))
+        os.replace(tmp, self.path)
+
+    def ensure(self, pairs, workers=max(1, (os.cpu_count() or 2) - 1)):
+        """Compute and store all (query, gallery) pairs not yet cached."""
+        todo: dict[str, list[str]] = {}
+        for a, b in pairs:
+            if (a, b) not in self.d:
+                todo.setdefault(a, []).append(b)
+        n = sum(len(v) for v in todo.values())
+        if not n:
+            return
+        print(f"  SIFT: matching {n:,} new photo pairs on {workers} cores ...", flush=True)
+        with Pool(workers) as pool:
+            for res in pool.imap_unordered(_work, todo.items(), chunksize=8):
+                for a, b, _ratio, inl in res:
+                    self.d[(a, b)] = inl
+        self.save()
+
+
+CACHE: PairCache | None = None
+
+
+def cache() -> PairCache:
+    global CACHE
+    if CACHE is None:
+        CACHE = PairCache()
+    return CACHE
+
+
+# ------------------------------------------------------------ harness method
+def sift_method(base, k=10, m=3):
+    """Wrap a global-feature method: same scores, plus extra["sift"] for the top-k candidates.
+
+    extra["sift"][i, j] = best RANSAC inlier count between query i and the m
+    gallery photos of identity j most similar to it (raw cosine); 0 outside top-k.
+    """
+    def method(ctx):
+        identities, scores, *rest = base(ctx)
+        base_extra = rest[0] if rest else {}
+        ids_q = ctx.meta.loc[ctx.queries, "id"].to_numpy(dtype=str)
+        ids_g = ctx.meta.loc[ctx.gallery, "id"].to_numpy(dtype=str)
+        lab_g = ctx.gallery_labels
+        raw = ctx.X[ctx.queries] @ ctx.X[ctx.gallery].T
+        col = {v: i for i, v in enumerate(identities)}
+        rows_of = {}
+        for gi, lab in enumerate(lab_g):
+            rows_of.setdefault(col[lab], []).append(gi)
+        rows_of = {j: np.asarray(r) for j, r in rows_of.items()}
+
+        top = np.argsort(-scores, axis=1)[:, :k]
+        plan = []  # (query i, identity j, gallery photo indices)
+        for i in range(len(top)):
+            for j in top[i]:
+                r = rows_of[j]
+                pick = r[np.argsort(-raw[i, r])[:m]]
+                plan.append((i, j, pick))
+        cache().ensure((ids_q[i], ids_g[g]) for i, _, pick in plan for g in pick)
+        sift = np.zeros(scores.shape, dtype=np.float32)
+        d = cache().d
+        for i, j, pick in plan:
+            sift[i, j] = max(d[(ids_q[i], ids_g[g])] for g in pick)
+        return identities, scores, {**base_extra, "sift": sift}
+    return method

@@ -216,12 +216,12 @@ class ThresholdPolicy:
     def __init__(self, pi, how, tau=None):
         self.pi, self.how, self.tau = pi, how, tau
 
-    def fit(self, scores, identities, truth, is_new, labels, n_gallery):
+    def fit(self, scores, identities, truth, is_new, labels, n_gallery, extra=None):
         if self.tau is None:
             self.tau = tune_tau(scores, identities, truth, is_new, labels, self.pi, self.how)
         return self
 
-    def apply(self, scores, identities, n_gallery):
+    def apply(self, scores, identities, n_gallery, extra=None):
         return scores, np.full(len(scores), self.tau)
 
 
@@ -244,6 +244,9 @@ def evaluate(method, name="method", seeds=DEFAULT_SEEDS, tune_pis=PI_GRID,
     calibration queries (.fit) and applied to evaluation queries (.apply), which
     returns (identity scores, new_individual score per query). n_gallery[j] is the
     number of gallery photos of identities[j].
+
+    A method may return a third value: a dict of extra (queries x identities)
+    matrices, e.g. {"sift": match counts}. They are passed to the policy as `extra`.
     """
     train, test, X = data if data is not None else load()
     out = []
@@ -251,7 +254,8 @@ def evaluate(method, name="method", seeds=DEFAULT_SEEDS, tune_pis=PI_GRID,
         for sp in SPECIES:
             sp_split = make_split(train, sp, seed)
             ctx = MethodContext(sp, X, train, sp_split.gallery, sp_split.queries)
-            identities, scores = method(ctx)
+            identities, scores, *rest = method(ctx)
+            extra = rest[0] if rest else {}
             truth_id = train.loc[sp_split.queries, "identity"].to_numpy(dtype=str)
             truth = np.where(sp_split.is_new, NEW, truth_id)
             cal, ev = sp_split.pool == "cal", sp_split.pool == "eval"
@@ -260,8 +264,10 @@ def evaluate(method, name="method", seeds=DEFAULT_SEEDS, tune_pis=PI_GRID,
             for pi in tune_pis:
                 pol = (ThresholdPolicy(pi, tune_how, fixed_tau[sp]) if fixed_tau
                        else policy(pi, tune_how))
-                pol.fit(scores[cal], identities, truth[cal], sp_split.is_new[cal], truth_id[cal], n_gallery)
-                ev_scores, new_score = pol.apply(scores[ev], identities, n_gallery)
+                pol.fit(scores[cal], identities, truth[cal], sp_split.is_new[cal], truth_id[cal], n_gallery,
+                        extra={k: v[cal] for k, v in extra.items()})
+                ev_scores, new_score = pol.apply(scores[ev], identities, n_gallery,
+                                                 extra={k: v[ev] for k, v in extra.items()})
                 ap = ap_at5(ev_scores, identities, truth[ev], new_score)
                 tau = float(new_score[0]) if np.ptp(new_score) == 0 else np.nan
                 out.append(pd.DataFrame({
