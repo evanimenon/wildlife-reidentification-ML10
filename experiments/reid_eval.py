@@ -163,12 +163,14 @@ def cosine_method(bonus: float = 0.05, transform: Callable | None = None):
 
 
 # ------------------------------------------------------------------------ scoring
-def ap_at5(scores: np.ndarray, identities: np.ndarray, truth: np.ndarray, tau: float):
+def ap_at5(scores: np.ndarray, identities: np.ndarray, truth: np.ndarray, tau):
     """AP@5 per query when new_individual is inserted with score tau.
 
-    Identical to the baseline's make_top5 ranking; known identities win exact ties.
+    tau is one number, or one number per query. Identical to the baseline's
+    make_top5 ranking; known identities win exact ties.
     """
-    n_above = (scores > tau).sum(axis=1)
+    tau = np.broadcast_to(np.asarray(tau, dtype=float), (len(scores),))
+    n_above = (scores > tau[:, None]).sum(axis=1)
     rank_new = np.minimum(n_above, 5) + 1
     ap = np.zeros(len(truth))
     new = truth == NEW
@@ -179,7 +181,7 @@ def ap_at5(scores: np.ndarray, identities: np.ndarray, truth: np.ndarray, tau: f
     ok = cols >= 0
     rows, cols = rows[ok], cols[ok]
     s_true = scores[rows, cols]
-    rank = (scores[rows] > s_true[:, None]).sum(axis=1) + 1 + (tau >= s_true)
+    rank = (scores[rows] > s_true[:, None]).sum(axis=1) + 1 + (tau[rows] >= s_true)
     ap[rows] = np.where(rank <= 5, 1.0 / rank, 0.0)
     return ap
 
@@ -208,6 +210,21 @@ def tune_tau(scores, identities, truth, is_new, labels, pi, how, n_grid=121):
     return float(best)
 
 
+class ThresholdPolicy:
+    """Baseline rule: new_individual gets one fixed score tau, tuned on calibration queries."""
+
+    def __init__(self, pi, how, tau=None):
+        self.pi, self.how, self.tau = pi, how, tau
+
+    def fit(self, scores, identities, truth, is_new, labels, n_gallery):
+        if self.tau is None:
+            self.tau = tune_tau(scores, identities, truth, is_new, labels, self.pi, self.how)
+        return self
+
+    def apply(self, scores, identities, n_gallery):
+        return scores, np.full(len(scores), self.tau)
+
+
 # --------------------------------------------------------------------- evaluation
 @dataclass
 class Result:
@@ -216,11 +233,17 @@ class Result:
 
 
 def evaluate(method, name="method", seeds=DEFAULT_SEEDS, tune_pis=PI_GRID,
-             tune_how="animal", data=None, verbose=True, fixed_tau=None) -> Result:
+             tune_how="animal", data=None, verbose=True, fixed_tau=None,
+             policy=ThresholdPolicy) -> Result:
     """Score `method` on every seed/species; tau is tuned on cal queries for each pi.
 
     fixed_tau={"hyena": t1, "leopard": t2} skips tuning and scores those exact
     thresholds (use it to check what a submitted model should score).
+
+    policy(pi, how) decides where new_individual goes. It is fitted on the
+    calibration queries (.fit) and applied to evaluation queries (.apply), which
+    returns (identity scores, new_individual score per query). n_gallery[j] is the
+    number of gallery photos of identities[j].
     """
     train, test, X = data if data is not None else load()
     out = []
@@ -233,10 +256,14 @@ def evaluate(method, name="method", seeds=DEFAULT_SEEDS, tune_pis=PI_GRID,
             truth = np.where(sp_split.is_new, NEW, truth_id)
             cal, ev = sp_split.pool == "cal", sp_split.pool == "eval"
             n_gal = train.loc[sp_split.gallery, "identity"].value_counts()
+            n_gallery = n_gal.reindex(identities).fillna(0).to_numpy(int)
             for pi in tune_pis:
-                tau = fixed_tau[sp] if fixed_tau else tune_tau(
-                    scores[cal], identities, truth[cal], sp_split.is_new[cal], truth_id[cal], pi, tune_how)
-                ap = ap_at5(scores[ev], identities, truth[ev], tau)
+                pol = (ThresholdPolicy(pi, tune_how, fixed_tau[sp]) if fixed_tau
+                       else policy(pi, tune_how))
+                pol.fit(scores[cal], identities, truth[cal], sp_split.is_new[cal], truth_id[cal], n_gallery)
+                ev_scores, new_score = pol.apply(scores[ev], identities, n_gallery)
+                ap = ap_at5(ev_scores, identities, truth[ev], new_score)
+                tau = float(new_score[0]) if np.ptp(new_score) == 0 else np.nan
                 out.append(pd.DataFrame({
                     "seed": seed, "species": sp, "tune_pi": pi, "tau": tau,
                     "query": sp_split.queries[ev], "animal": truth_id[ev],

@@ -1,0 +1,93 @@
+"""Build a Kaggle submission CSV from any harness method + new_individual policy.
+
+    python3 experiments/make_submission.py            # writes submission_v2.csv
+
+How the policy is fitted for the real test set: the policy needs labelled
+queries (known and new animals) to learn from. We take the harness splits of
+the training data for several seeds, score all their queries (calibration and
+evaluation) against their gallery, and fit the policy on all of them pooled.
+The test images are then scored against the FULL training set as the gallery.
+"""
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import reid_eval as R  # noqa: E402
+from novelty_policy import ProbabilityPolicy  # noqa: E402
+
+
+def fit_policy(method, policy_cls, train, X, species, pi, how, seeds):
+    """Fit the policy on simulated queries pooled over several training splits."""
+    all_ids = np.sort(train.loc[train.species == species, "identity"].unique())
+    col = {v: i for i, v in enumerate(all_ids)}
+    S, truth, labels, is_new, n_gal = [], [], [], [], []
+    for seed in seeds:
+        sp = R.make_split(train, species, seed)
+        ids, sc = method(R.MethodContext(species, X, train, sp.gallery, sp.queries))
+        full = np.full((len(sc), len(all_ids)), -np.inf, dtype=np.float32)
+        full[:, [col[i] for i in ids]] = sc
+        lab = train.loc[sp.queries, "identity"].to_numpy(dtype=str)
+        S.append(full)
+        labels.append(np.char.add(lab, f"#s{seed}"))  # same animal in another split = separate group
+        truth.append(np.where(sp.is_new, R.NEW, lab))
+        is_new.append(sp.is_new)
+        cnt = train.loc[sp.gallery, "identity"].value_counts().reindex(all_ids).fillna(0).to_numpy(int)
+        n_gal.append(np.broadcast_to(cnt, full.shape))
+    # n_gallery differs per split; the policy reads it per identity, so use the mean count.
+    n_gallery = np.rint(np.mean([g[0] for g in n_gal], axis=0)).astype(int)
+    labels = np.concatenate(labels)
+    truth_known = np.array([l.split("#s")[0] for l in labels])
+    return policy_cls(pi, how).fit(np.vstack(S), all_ids, np.concatenate(truth),
+                                   np.concatenate(is_new), truth_known, n_gallery)
+
+
+def predict(method, policy_cls=ProbabilityPolicy, pi=R.HEADLINE["pi"], how=R.HEADLINE["how"],
+            seeds=R.DEFAULT_SEEDS, data=None):
+    train, test, X = data if data is not None else R.load()
+    meta = pd.concat([train, test])
+    preds = {}
+    for species in R.SPECIES:
+        pol = fit_policy(method, policy_cls, train, X, species, pi, how, seeds)
+        g = train.index[train.species == species].to_numpy()
+        q = test.index[test.species == species].to_numpy()
+        ids, sc = method(R.MethodContext(species, X, meta, g, q))
+        n_gallery = train.loc[g, "identity"].value_counts().reindex(ids).to_numpy(int)
+        scores, p_new = pol.apply(sc, ids, n_gallery)
+        n_first = 0
+        for row, image_id, pn in zip(scores, test.loc[q, "id"], p_new):
+            top = np.argsort(-row, kind="stable")[:5]
+            cands = [(row[j], 0, ids[j]) for j in top] + [(pn, 1, R.NEW)]
+            cands.sort(key=lambda c: (-c[0], c[1]))  # known animals win exact ties
+            labels = [c[2] for c in cands[:5]]
+            n_first += labels[0] == R.NEW
+            preds[image_id] = " ".join(labels)
+        print(f"{species}: new_individual ranked first for {n_first / len(q):.1%} of test images")
+    return preds
+
+
+def write(preds, name, data=None):
+    train, test, _ = data if data is not None else R.load()
+    sample = pd.read_csv(R.data_dir() / "sample_submission.csv", dtype=str)
+    sample["predictions"] = sample["id"].map(preds)
+    # Format checks matching the competition rules.
+    assert sample["predictions"].notna().all(), "some test ids have no prediction"
+    assert set(sample["id"]) == set(test["id"]) and sample["id"].is_unique
+    valid = set(train["identity"]) | {R.NEW}
+    species_of = test.set_index("id")["species"]
+    for image_id, p in zip(sample["id"], sample["predictions"]):
+        labels = p.split()
+        assert 1 <= len(labels) <= 5 and len(set(labels)) == len(labels), image_id
+        assert all(l in valid for l in labels), image_id
+        prefix = "HYE" if species_of[image_id] == "hyena" else "LEO"
+        assert all(l == R.NEW or l.startswith(prefix) for l in labels), image_id
+    out = R.data_dir() / name
+    sample.to_csv(out, index=False)
+    print(f"Wrote {out} ({len(sample)} rows, format checks passed)")
+
+
+if __name__ == "__main__":
+    data = R.load()
+    write(predict(R.cosine_method(bonus=0.0), data=data), "submission_v2.csv", data=data)
