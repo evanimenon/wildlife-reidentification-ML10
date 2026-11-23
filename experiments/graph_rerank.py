@@ -35,7 +35,8 @@ from representations import fit_lda, fit_pca  # noqa: E402
 V3 = dict(k_pca=1024, power=0.25, k_lda=512, w_pca=0.7)
 
 
-def combo_all(ctx, k_pca=1024, power=0.25, k_lda=512, w_pca=0.7, fit_rows=None, fit_labels=None):
+def combo_all(ctx, k_pca=1024, power=0.25, k_lda=512, w_pca=0.7, fit_rows=None, fit_labels=None,
+              shrinkage="auto"):
     """Similarity among all photos, ordered [queries; gallery].
 
     Transforms are fitted on the gallery, or on fit_rows/fit_labels when given
@@ -44,7 +45,7 @@ def combo_all(ctx, k_pca=1024, power=0.25, k_lda=512, w_pca=0.7, fit_rows=None, 
     rows_fit = ctx.gallery if fit_rows is None else fit_rows
     lab_fit = ctx.gallery_labels if fit_labels is None else fit_labels
     f = fit_pca(ctx.X, rows_fit, k_pca, power)
-    g = fit_lda(ctx.X, rows_fit, lab_fit, k_lda)
+    g = fit_lda(ctx.X, rows_fit, lab_fit, k_lda, shrinkage)
     rows = np.concatenate([ctx.queries, ctx.gallery])
     F, G = f(rows), g(rows)
     return (w_pca * F @ F.T + (1 - w_pca) * G @ G.T).astype(np.float32)
@@ -124,7 +125,51 @@ def pseudo_labels(sim, n_q, lab, conf=0.7, lp_args=None):
     return np.where(keep)[0], identities[best[keep]]
 
 
-def graph_method(n_neigh=3, use_kr=True, use_lp=True, kr_args=None, lp_args=None, selftrain=None, **feat):
+def photo_reliability(S, G, lab, identities):
+    """For each (query, animal): how trustworthy is the gallery photo that gave the animal its score?
+
+    amb  : similarity of that photo to the closest photo of a DIFFERENT animal
+           (high = ambiguous photo, e.g. two animals in frame, or a confusable pose)
+    own  : similarity of that photo to the closest other photo of the SAME animal
+           (-1 if the animal has a single gallery photo: no support)
+    """
+    G = G.copy()
+    np.fill_diagonal(G, -np.inf)
+    same = lab[:, None] == lab[None, :]
+    other_max = np.where(same, -np.inf, G).max(axis=1)
+    own_max = np.where(same, G, -np.inf).max(axis=1)
+    own_max[~np.isfinite(own_max)] = -1.0
+    amb = np.zeros((len(S), len(identities)), dtype=np.float32)
+    own = np.zeros_like(amb)
+    for j, ident in enumerate(identities):
+        cols = np.where(lab == ident)[0]
+        best = cols[S[:, cols].argmax(axis=1)]
+        amb[:, j], own[:, j] = other_max[best], own_max[best]
+    return amb, own
+
+
+def query_encounters(Xq, t=0.7):
+    """Group query photos into likely encounters: average-linkage clusters at raw cosine t."""
+    from scipy.cluster.hierarchy import fcluster, linkage
+    from scipy.spatial.distance import squareform
+    if len(Xq) < 2:
+        return np.zeros(len(Xq), dtype=int)
+    D = np.clip(1 - Xq @ Xq.T, 0, None)
+    np.fill_diagonal(D, 0)
+    return fcluster(linkage(squareform(D, checks=False), "average"), 1 - t, "distance")
+
+
+def encounter_votes(A, groups):
+    """Per query: best and mean score of each animal over the query's encounter (cluster)."""
+    best, mean, size = np.empty_like(A), np.empty_like(A), np.empty(len(A), dtype=np.float32)
+    for g in np.unique(groups):
+        m = groups == g
+        best[m], mean[m], size[m] = A[m].max(axis=0), A[m].mean(axis=0), m.sum()
+    return best, mean, size
+
+
+def graph_method(n_neigh=3, use_kr=True, use_lp=True, kr_args=None, lp_args=None, selftrain=None,
+                 reliability=False, enc_t=None, **feat):
     """v4 scores/extras (direct, twohop, q_nn) plus k-reciprocal and label-propagation evidence.
 
     selftrain=dict(conf=c): first pass as usual; queries with a confident,
@@ -151,6 +196,8 @@ def graph_method(n_neigh=3, use_kr=True, use_lp=True, kr_args=None, lp_args=None
         for t in range(n_neigh):
             twohop = np.maximum(twohop, np.minimum(nb_sim[:, t:t + 1], A[nb[:, t]]))
         scores = np.maximum(A, twohop)
+        if reliability:
+            amb, own = photo_reliability(S, sim[n_q:, n_q:], lab, identities)
         extra = {"direct": A, "twohop": twohop,
                  "q_nn": np.broadcast_to(nb_sim[:, :1] - A.max(axis=1, keepdims=True), A.shape)}
         if use_kr:
@@ -165,5 +212,12 @@ def graph_method(n_neigh=3, use_kr=True, use_lp=True, kr_args=None, lp_args=None
             F = label_propagation(sim, n_q, lab, identities, **(lp_args or {}))
             extra["lp"] = F / np.maximum(F.sum(axis=1, keepdims=True), 1e-12)
             extra["lp_mass"] = np.broadcast_to(np.log(F.sum(axis=1, keepdims=True) + 1e-6), F.shape)
+        if reliability:
+            extra["amb"], extra["own"] = amb, own
+        if enc_t:
+            groups = query_encounters(ctx.X[ctx.queries], enc_t)
+            best, mean, size = encounter_votes(A, groups)
+            extra["enc_best"], extra["enc_mean"] = best, mean
+            extra["enc_size"] = np.broadcast_to(np.log(size)[:, None], A.shape)
         return identities, scores, {k: np.ascontiguousarray(v, dtype=np.float32) for k, v in extra.items()}
     return method

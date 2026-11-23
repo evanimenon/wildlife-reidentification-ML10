@@ -139,11 +139,13 @@ def cache() -> PairCache:
 
 
 # ------------------------------------------------------------ harness method
-def sift_method(base, k=10, m=3):
+def sift_method(base, k=10, m=3, m_view=0):
     """Wrap a global-feature method: same scores, plus extra["sift"] for the top-k candidates.
 
     extra["sift"][i, j] = best RANSAC inlier count between query i and the m
     gallery photos of identity j most similar to it (raw cosine); 0 outside top-k.
+    m_view > 0 also matches up to m_view gallery photos of j taken from the
+    query's own viewpoint (spot patterns only line up when the side matches).
     """
     def method(ctx):
         identities, scores, *rest = base(ctx)
@@ -152,6 +154,8 @@ def sift_method(base, k=10, m=3):
         ids_g = ctx.meta.loc[ctx.gallery, "id"].to_numpy(dtype=str)
         lab_g = ctx.gallery_labels
         raw = ctx.X[ctx.queries] @ ctx.X[ctx.gallery].T
+        qv = ctx.meta.loc[ctx.queries, "viewpoint"].to_numpy(dtype=str)
+        gv = ctx.meta.loc[ctx.gallery, "viewpoint"].to_numpy(dtype=str)
         col = {v: i for i, v in enumerate(identities)}
         rows_of = {}
         for gi, lab in enumerate(lab_g):
@@ -164,6 +168,9 @@ def sift_method(base, k=10, m=3):
             for j in top[i]:
                 r = rows_of[j]
                 pick = r[np.argsort(-raw[i, r])[:m]]
+                if m_view and qv[i] != "unk":
+                    rv = r[gv[r] == qv[i]]
+                    pick = np.union1d(pick, rv[np.argsort(-raw[i, rv])[:m_view]])
                 plan.append((i, j, pick))
         cache().ensure((ids_q[i], ids_g[g]) for i, _, pick in plan for g in pick)
         sift = np.zeros(scores.shape, dtype=np.float32)
