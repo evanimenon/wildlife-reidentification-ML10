@@ -58,6 +58,15 @@ DEFAULT_SEEDS = (0, 1, 2, 3, 4)
 NEW_ID_FRACTION = 0.15      # share of identities held out as new, per pool (cal and eval)
 KNOWN_QUERY_FRACTION = 0.2  # share of each known animal's photos used as queries
 
+# How known-animal query photos are chosen (see make_split):
+#   "random"    : random photos of each animal (original harness, v1-v4)
+#   "encounter" : whole encounters (clusters of near-identical photos) of an animal.
+# The real test photos come from different encounters than train: only 1% of
+# test leopards have a >0.9 cosine match in train, against 17% of random
+# held-out photos. "encounter" splits reproduce the test's similarity profile.
+SPLIT_MODE = os.environ.get("REID_SPLIT", "random")
+ENCOUNTER_SIM = 0.7         # average-linkage cosine threshold that defines one encounter
+
 
 # --------------------------------------------------------------------------- data
 def data_dir() -> Path:
@@ -92,8 +101,35 @@ class Split:
     is_new: np.ndarray           # bool per query
 
 
-def make_split(train: pd.DataFrame, species: str, seed: int) -> Split:
+_ENCOUNTERS: dict = {}
+
+
+def encounters(train: pd.DataFrame, X: np.ndarray) -> pd.Series:
+    """Encounter id per train row: average-linkage clusters of one animal's photos at ENCOUNTER_SIM."""
+    key = (len(train), ENCOUNTER_SIM)
+    if key not in _ENCOUNTERS:
+        from scipy.cluster.hierarchy import fcluster, linkage
+        from scipy.spatial.distance import squareform
+        enc = pd.Series(0, index=train.index)
+        for identity, idf in train.groupby("identity"):
+            rows = idf.index.to_numpy()
+            if len(rows) > 1:
+                D = np.clip(1 - X[rows] @ X[rows].T, 0, None)
+                np.fill_diagonal(D, 0)
+                enc[rows] = fcluster(linkage(squareform(D, checks=False), "average"),
+                                     1 - ENCOUNTER_SIM, "distance")
+        _ENCOUNTERS[key] = enc
+    return _ENCOUNTERS[key]
+
+
+def make_split(train: pd.DataFrame, species: str, seed: int, X: np.ndarray | None = None,
+               mode: str | None = None) -> Split:
     """Identity-disjoint new animals for cal and eval; held-out photos for known animals."""
+    mode = mode or SPLIT_MODE
+    if mode == "encounter":
+        if X is None:
+            X = load()[2]
+        enc = encounters(train, X)
     rng = np.random.RandomState(seed * 7919 + (0 if species == "hyena" else 1))
     sdf = train[train["species"] == species]
     ids = sdf["identity"].unique().copy()
@@ -112,6 +148,27 @@ def make_split(train: pd.DataFrame, species: str, seed: int) -> Split:
             continue
         if len(rows) == 1:
             gallery += rows.tolist()   # cannot be queried without emptying its gallery
+            continue
+        if mode == "encounter":
+            groups = enc[rows].to_numpy()
+            u = np.unique(groups)
+            rng.shuffle(u)
+            if len(u) < 2:             # one encounter only: cannot hold out a different one
+                gallery += rows.tolist()
+                continue
+            hold, n = [], 0
+            for c in u[:-1]:           # hold out whole encounters, keep at least one in gallery
+                if n >= KNOWN_QUERY_FRACTION * len(rows):
+                    break
+                hold.append(c)
+                n += (groups == c).sum()
+            start = rng.randint(2)
+            for k, c in enumerate(hold):   # whole encounter goes to one pool
+                m = groups == c
+                queries += rows[m].tolist()
+                pool += [("cal", "eval")[(start + k) % 2]] * int(m.sum())
+                is_new += [False] * int(m.sum())
+            gallery += rows[~np.isin(groups, hold)].tolist()
             continue
         n_q = min(len(rows) - 1, max(1, int(round(KNOWN_QUERY_FRACTION * len(rows)))))
         q = rows[:n_q]
@@ -252,7 +309,7 @@ def evaluate(method, name="method", seeds=DEFAULT_SEEDS, tune_pis=PI_GRID,
     out = []
     for seed in seeds:
         for sp in SPECIES:
-            sp_split = make_split(train, sp, seed)
+            sp_split = make_split(train, sp, seed, X)
             ctx = MethodContext(sp, X, train, sp_split.gallery, sp_split.queries)
             identities, scores, *rest = method(ctx)
             extra = rest[0] if rest else {}

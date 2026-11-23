@@ -19,13 +19,13 @@ import reid_eval as R  # noqa: E402
 from novelty_policy import ProbabilityPolicy  # noqa: E402
 
 
-def fit_policy(method, policy_cls, train, X, species, pi, how, seeds):
+def fit_policy(method, policy_cls, train, X, species, pi, how, seeds, split=None):
     """Fit the policy on simulated queries pooled over several training splits."""
     all_ids = np.sort(train.loc[train.species == species, "identity"].unique())
     col = {v: i for i, v in enumerate(all_ids)}
     S, truth, labels, is_new, n_gal, extras = [], [], [], [], [], []
     for seed in seeds:
-        sp = R.make_split(train, species, seed)
+        sp = R.make_split(train, species, seed, X, mode=split)
         ids, sc, *rest = method(R.MethodContext(species, X, train, sp.gallery, sp.queries))
         cols = [col[i] for i in ids]
         full = np.full((len(sc), len(all_ids)), -np.inf, dtype=np.float32)
@@ -52,12 +52,12 @@ def fit_policy(method, policy_cls, train, X, species, pi, how, seeds):
 
 
 def predict(method, policy_cls=ProbabilityPolicy, pi=R.HEADLINE["pi"], how=R.HEADLINE["how"],
-            seeds=R.DEFAULT_SEEDS, data=None):
+            seeds=R.DEFAULT_SEEDS, data=None, split="random"):
     train, test, X = data if data is not None else R.load()
     meta = pd.concat([train, test])
     preds = {}
     for species in R.SPECIES:
-        pol = fit_policy(method, policy_cls, train, X, species, pi, how, seeds)
+        pol = fit_policy(method, policy_cls, train, X, species, pi, how, seeds, split)
         g = train.index[train.species == species].to_numpy()
         q = test.index[test.species == species].to_numpy()
         ids, sc, *rest = method(R.MethodContext(species, X, meta, g, q))
@@ -95,8 +95,16 @@ def write(preds, name, data=None):
     print(f"Wrote {out} ({len(sample)} rows, format checks passed)")
 
 
+# Policy training target per version. v2-v4 were fitted on random splits for the
+# animal-weighted, 20%-new target. From v5 on the policy is fitted on encounter
+# splits (held-out encounters, like the real test) for photo-weighted MAP with
+# 10% new animals, the setting that reproduces the Kaggle scores on those splits.
+SETTINGS = {"v5": dict(split="encounter", pi=0.1, how="photo")}
+
+
 def versions():
     """Every submitted model, so each Kaggle CSV can be regenerated exactly."""
+    from graph_rerank import graph_method
     from representations import combo_method
     from sift_match import sift_method
     from transductive import transductive_method
@@ -109,10 +117,13 @@ def versions():
         #     inlier counts for the top-10 candidates, all fed to the v2 ranking policy.
         "v4": sift_method(transductive_method(k_pca=1024, power=0.25, k_lda=512, w_pca=0.7, n_neigh=3),
                           k=10, m=3),
+        # v5: v4 + k-reciprocal re-ranking + label propagation over gallery and test photos.
+        "v5": sift_method(graph_method(), k=10, m=3),
     }
 
 
 if __name__ == "__main__":
     version = sys.argv[1] if len(sys.argv) > 1 else "v3"
     data = R.load()
-    write(predict(versions()[version], data=data), f"submission_{version}.csv", data=data)
+    preds = predict(versions()[version], data=data, **SETTINGS.get(version, {}))
+    write(preds, f"submission_{version}.csv", data=data)
