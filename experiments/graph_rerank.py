@@ -168,8 +168,21 @@ def encounter_votes(A, groups):
     return best, mean, size
 
 
+def photo_support(S, lab, identities):
+    """Per (query, animal): 2nd-best and mean of the top-3 photo similarities (several photos agreeing)."""
+    s2 = np.full((len(S), len(identities)), -1.0, dtype=np.float32)
+    s3 = np.full_like(s2, -1.0)
+    for j, ident in enumerate(identities):
+        cols = np.where(lab == ident)[0]
+        top = -np.sort(-S[:, cols], axis=1)[:, :3]
+        if top.shape[1] > 1:
+            s2[:, j] = top[:, 1]
+        s3[:, j] = top.mean(axis=1)
+    return s2, s3
+
+
 def graph_method(n_neigh=3, use_kr=True, use_lp=True, kr_args=None, lp_args=None, selftrain=None,
-                 reliability=False, enc_t=None, **feat):
+                 reliability=False, enc_t=None, support=False, **feat):
     """v4 scores/extras (direct, twohop, q_nn) plus k-reciprocal and label-propagation evidence.
 
     selftrain=dict(conf=c): first pass as usual; queries with a confident,
@@ -214,6 +227,8 @@ def graph_method(n_neigh=3, use_kr=True, use_lp=True, kr_args=None, lp_args=None
             extra["lp_mass"] = np.broadcast_to(np.log(F.sum(axis=1, keepdims=True) + 1e-6), F.shape)
         if reliability:
             extra["amb"], extra["own"] = amb, own
+        if support:
+            extra["s2"], extra["s3"] = photo_support(S, lab, identities)
         if enc_t:
             groups = query_encounters(ctx.X[ctx.queries], enc_t)
             best, mean, size = encounter_votes(A, groups)

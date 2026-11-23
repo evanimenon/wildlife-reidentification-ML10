@@ -99,7 +99,7 @@ def write(preds, name, data=None):
 # animal-weighted, 20%-new target. From v5 on the policy is fitted on encounter
 # splits (held-out encounters, like the real test) for photo-weighted MAP with
 # 10% new animals, the setting that reproduces the Kaggle scores on those splits.
-SETTINGS = {"v5": dict(split="encounter", pi=0.1, how="photo")}
+SETTINGS = {v: dict(split="encounter", pi=0.1, how="photo") for v in ("v5", "v6")}
 
 
 def versions():
@@ -119,6 +119,9 @@ def versions():
                           k=10, m=3),
         # v5: v4 + k-reciprocal re-ranking + label propagation over gallery and test photos.
         "v5": sift_method(graph_method(), k=10, m=3),
+        # v6: v5 with PCA/LDA retuned on encounter splits: PCA-512 whitening power 0.5,
+        #     LDA-1024 with shrinkage 0.3, 50/50 mix (v3-v5 used PCA-1024 w0.25, LDA-512 auto, 70/30).
+        "v6": sift_method(graph_method(k_pca=512, power=0.5, k_lda=1024, shrinkage=0.3, w_pca=0.5), k=10, m=3),
     }
 
 
