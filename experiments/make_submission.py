@@ -105,6 +105,7 @@ SETTINGS = {v: dict(split="encounter", pi=0.1, how="photo") for v in ("v5", "v6"
 # with its P(new) odds prior-corrected to 31%; nothing else changes.
 PROBE_NEW_SHARE = 0.31113
 SETTINGS["v7"] = dict(split="encounter", pi=PROBE_NEW_SHARE, how="photo", policy_cls=PriorShiftedPolicy)
+SETTINGS["v8"] = SETTINGS["v7"]
 
 
 def versions():
@@ -129,6 +130,9 @@ def versions():
         "v6": sift_method(graph_method(k_pca=512, power=0.5, k_lda=1024, shrinkage=0.3, w_pca=0.5), k=10, m=3),
         # v7: v5 model, new-animal prior corrected to the probed 31% (see SETTINGS).
         "v7": sift_method(graph_method(), k=10, m=3),
+        # v8: v7 with cleaner SIFT matching (RootSIFT + mutual nearest neighbours + ratio 0.8,
+        #     RANSAC 8 px / 2000 iterations) and a noise floor of 3 inliers removed.
+        "v8": sift_method(graph_method(), k=10, m=3, matcher="clean", offset=3),
     }
 
 

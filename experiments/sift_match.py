@@ -88,16 +88,52 @@ def match_pair(a: str, b: str) -> tuple[int, int]:
     return len(good), int(inl.sum()) if inl is not None else 0
 
 
+def _root(d):
+    """RootSIFT: L1-normalise, then square root (Hellinger kernel; more reliable matching)."""
+    d = d / np.maximum(np.abs(d).sum(axis=1, keepdims=True), 1e-12)
+    return np.sqrt(d).astype(np.float32)
+
+
+def match_pair_clean(a: str, b: str, ratio=0.8, px=8.0, iters=2000) -> tuple[int, int]:
+    """Cleaner matching: RootSIFT, ratio test AND mutual nearest neighbours, RANSAC 8 px / 2000 iters.
+
+    Mutual-NN keeps a match only if b's keypoint also picks a's keypoint as its best match,
+    which removes most chance matches on repetitive fur texture.
+    """
+    global _matcher
+    if _matcher is None:
+        _matcher = cv2.BFMatcher(cv2.NORM_L2)
+    (xa, da), (xb, db) = _load(a), _load(b)
+    if len(da) < 2 or len(db) < 2:
+        return 0, 0
+    da, db = _root(da), _root(db)
+    back = {m.queryIdx: m.trainIdx for m in _matcher.match(db, da)}
+    good = [p[0] for p in _matcher.knnMatch(da, db, k=2)
+            if len(p) == 2 and p[0].distance < ratio * p[1].distance and back.get(p[0].trainIdx) == p[0].queryIdx]
+    if len(good) < 4:
+        return len(good), 0
+    pa = xa[[g.queryIdx for g in good]]
+    pb = xb[[g.trainIdx for g in good]]
+    _, inl = cv2.estimateAffinePartial2D(pa, pb, method=cv2.RANSAC, ransacReprojThreshold=px, maxIters=iters)
+    return len(good), int(inl.sum()) if inl is not None else 0
+
+
+MATCHERS = {"v1": match_pair, "clean": match_pair_clean}
+
+
 def _work(job):
-    q, gallery_ids = job
+    q, gallery_ids, kind = job
     cv2.setNumThreads(1)
-    return [(q, g, *match_pair(q, g)) for g in gallery_ids]
+    f = MATCHERS[kind]
+    return [(q, g, *f(q, g)) for g in gallery_ids]
 
 
 # -------------------------------------------------------------------- cache
 class PairCache:
-    def __init__(self):
-        self.path = CACHE_DIR / f"sift_pairs_r{RATIO}_t{RANSAC_PX:g}.npz"
+    def __init__(self, kind="v1"):
+        self.kind = kind
+        name = f"sift_pairs_r{RATIO}_t{RANSAC_PX:g}" if kind == "v1" else f"sift_pairs_{kind}"
+        self.path = CACHE_DIR / f"{name}.npz"
         self.d: dict[tuple[str, str], int] = {}
         if self.path.exists():
             z = np.load(self.path)
@@ -122,30 +158,32 @@ class PairCache:
             return
         print(f"  SIFT: matching {n:,} new photo pairs on {workers} cores ...", flush=True)
         with Pool(workers) as pool:
-            for res in pool.imap_unordered(_work, todo.items(), chunksize=8):
+            for res in pool.imap_unordered(_work, [(q, g, self.kind) for q, g in todo.items()], chunksize=8):
                 for a, b, _ratio, inl in res:
                     self.d[(a, b)] = inl
         self.save()
 
 
-CACHE: PairCache | None = None
+CACHES: dict[str, PairCache] = {}
 
 
-def cache() -> PairCache:
-    global CACHE
-    if CACHE is None:
-        CACHE = PairCache()
-    return CACHE
+def cache(kind="v1") -> PairCache:
+    if kind not in CACHES:
+        CACHES[kind] = PairCache(kind)
+    return CACHES[kind]
 
 
 # ------------------------------------------------------------ harness method
-def sift_method(base, k=10, m=3, m_view=0):
+def sift_method(base, k=10, m=3, m_view=0, matcher="v1", offset=0):
     """Wrap a global-feature method: same scores, plus extra["sift"] for the top-k candidates.
 
     extra["sift"][i, j] = best RANSAC inlier count between query i and the m
     gallery photos of identity j most similar to it (raw cosine); 0 outside top-k.
     m_view > 0 also matches up to m_view gallery photos of j taken from the
     query's own viewpoint (spot patterns only line up when the side matches).
+    matcher="clean" uses match_pair_clean (RootSIFT + mutual-NN, own cache);
+    offset subtracts a noise floor: chance matches still give a few inliers
+    (median 2 for wrong candidates with the clean matcher), so max(inliers - offset, 0).
     """
     def method(ctx):
         identities, scores, *rest = base(ctx)
@@ -172,10 +210,11 @@ def sift_method(base, k=10, m=3, m_view=0):
                     rv = r[gv[r] == qv[i]]
                     pick = np.union1d(pick, rv[np.argsort(-raw[i, rv])[:m_view]])
                 plan.append((i, j, pick))
-        cache().ensure((ids_q[i], ids_g[g]) for i, _, pick in plan for g in pick)
+        c = cache(matcher)
+        c.ensure((ids_q[i], ids_g[g]) for i, _, pick in plan for g in pick)
         sift = np.zeros(scores.shape, dtype=np.float32)
-        d = cache().d
+        d = c.d
         for i, j, pick in plan:
-            sift[i, j] = max(d[(ids_q[i], ids_g[g])] for g in pick)
+            sift[i, j] = max(max(d[(ids_q[i], ids_g[g])] - offset, 0) for g in pick)
         return identities, scores, {**base_extra, "sift": sift}
     return method
