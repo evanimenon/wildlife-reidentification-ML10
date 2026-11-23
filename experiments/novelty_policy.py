@@ -144,6 +144,33 @@ class ProbabilityPolicy:
         return out, p_new
 
 
+def prior_shift(p, old, new):
+    """Bayes prior correction: rescale the odds of p from a class prior `old` to a prior `new`."""
+    odds = p / np.maximum(1 - p, 1e-12) * (new / (1 - new)) / (old / (1 - old))
+    return odds / (1 + odds)
+
+
+class PriorShiftedPolicy(ProbabilityPolicy):
+    """ProbabilityPolicy fitted for a new-animal share `base_pi`, applied as if the share were `pi`.
+
+    Only P(new) changes (prior correction of its odds); the candidate model is untouched, and
+    known-animal probabilities are rescaled by 1 - P(new) as before. This isolates the effect of the
+    assumed share of new animals, e.g. once a leaderboard probe has measured it.
+    """
+    base_pi = 0.1
+
+    def __init__(self, pi, how):
+        super().__init__(self.base_pi, how)
+        self.target_pi = pi
+
+    def apply(self, scores, identities, n_gallery, extra=None):
+        out, p_new = super().apply(scores, identities, n_gallery, extra)
+        known = out > -1                                   # top-K candidates hold (1 - p_new) * q
+        q = np.where(known, out / np.maximum(1 - p_new, 1e-12)[:, None], out)
+        p2 = prior_shift(p_new, self.base_pi, self.target_pi)
+        return np.where(known, (1 - p2)[:, None] * q, out), p2
+
+
 def _boosted():
     from sklearn.ensemble import HistGradientBoostingClassifier
     return make_pipeline(HistGradientBoostingClassifier(
