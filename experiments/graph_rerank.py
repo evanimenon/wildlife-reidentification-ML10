@@ -30,7 +30,7 @@ from scipy import sparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import reid_eval as R  # noqa: E402
-from representations import fit_lda, fit_pca  # noqa: E402
+from representations import fit_lda, fit_pca, l2  # noqa: E402
 
 V3 = dict(k_pca=1024, power=0.25, k_lda=512, w_pca=0.7)
 
@@ -195,8 +195,37 @@ def top2_per_identity(S, labels):
     return identities, out
 
 
+def side_centroid_sim(ctx, identities, k_pca=1024, power=0.25):
+    """Cosine between each query and the mean PCA-whitened vector of each animal's photos
+    from the query's own side (left or right flank, which have different spot patterns).
+
+    An animal with no gallery photo of that side, or a query with no clear side (front,
+    back, up, unknown), falls back to the mean over all the animal's photos. Fitted on
+    gallery rows only.
+    """
+    from metric_learning import SIDE
+    f = fit_pca(ctx.X, ctx.gallery, k_pca, power)
+    Fq, Fg = f(ctx.queries), f(ctx.gallery)
+    col = {v: i for i, v in enumerate(identities)}
+    gi = np.array([col[l] for l in ctx.gallery_labels])
+    n_id = len(identities)
+    C = np.zeros((n_id, Fg.shape[1]))
+    np.add.at(C, gi, Fg)
+    out = (Fq @ l2(C).T).astype(np.float32)
+    gs = np.array([SIDE.get(v, "") for v in ctx.meta.loc[ctx.gallery, "viewpoint"].astype(str)])
+    qs = np.array([SIDE.get(v, "") for v in ctx.meta.loc[ctx.queries, "viewpoint"].astype(str)])
+    for side in ("L", "R"):
+        m = gs == side
+        Cs = np.zeros((n_id, Fg.shape[1]))
+        np.add.at(Cs, gi[m], Fg[m])
+        has = np.bincount(gi[m], minlength=n_id) > 0
+        qi = np.where(qs == side)[0]
+        out[np.ix_(qi, np.where(has)[0])] = (Fq[qi] @ l2(Cs).T)[:, has]
+    return out
+
+
 def graph_method(n_neigh=3, use_kr=True, use_lp=True, kr_args=None, lp_args=None, selftrain=None,
-                 reliability=False, enc_t=None, support=False, agg="max", **feat):
+                 reliability=False, enc_t=None, support=False, agg="max", side_centroid=False, **feat):
     """v4 scores/extras (direct, twohop, q_nn) plus k-reciprocal and label-propagation evidence.
 
     selftrain=dict(conf=c): first pass as usual; queries with a confident,
@@ -243,6 +272,8 @@ def graph_method(n_neigh=3, use_kr=True, use_lp=True, kr_args=None, lp_args=None
             extra["amb"], extra["own"] = amb, own
         if support:
             extra["s2"], extra["s3"] = photo_support(S, lab, identities)
+        if side_centroid:
+            extra["cen_side"] = side_centroid_sim(ctx, identities)
         if enc_t:
             groups = query_encounters(ctx.X[ctx.queries], enc_t)
             best, mean, size = encounter_votes(A, groups)

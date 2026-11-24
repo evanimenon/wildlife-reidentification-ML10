@@ -114,6 +114,7 @@ class Top20PriorShiftedPolicy(PriorShiftedPolicy):
 
 
 SETTINGS["v9"] = {**SETTINGS["v7"], "policy_cls": Top20PriorShiftedPolicy}
+SETTINGS["v10"] = SETTINGS["v9"]
 
 
 def versions():
@@ -144,6 +145,9 @@ def versions():
         # v9: v8 with wider SIFT coverage: the top 20 candidate animals (policy reads 20, see
         #     SETTINGS), each matched on its 3 most similar photos plus up to 5 same-side photos.
         "v9": sift_method(graph_method(), k=20, m=3, m_view=5, matcher="clean", offset=3),
+        # v10: v9 plus one policy feature: similarity to the animal's mean photo from the query's
+        #      own flank (graph_rerank.side_centroid_sim). Scores and candidates are unchanged.
+        "v10": sift_method(graph_method(side_centroid=True), k=20, m=3, m_view=5, matcher="clean", offset=3),
     }
 
 
