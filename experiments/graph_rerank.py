@@ -181,8 +181,22 @@ def photo_support(S, lab, identities):
     return s2, s3
 
 
+def top2_per_identity(S, labels):
+    """Animal score = mean of its two most similar gallery photos (its best photo if it has only one)."""
+    identities = np.unique(labels)
+    out = np.empty((len(S), len(identities)), dtype=S.dtype)
+    for j, ident in enumerate(identities):
+        cols = np.where(labels == ident)[0]
+        if len(cols) == 1:
+            out[:, j] = S[:, cols[0]]
+        else:
+            top = np.partition(S[:, cols], len(cols) - 2, axis=1)[:, -2:]
+            out[:, j] = top.mean(axis=1)
+    return identities, out
+
+
 def graph_method(n_neigh=3, use_kr=True, use_lp=True, kr_args=None, lp_args=None, selftrain=None,
-                 reliability=False, enc_t=None, support=False, **feat):
+                 reliability=False, enc_t=None, support=False, agg="max", **feat):
     """v4 scores/extras (direct, twohop, q_nn) plus k-reciprocal and label-propagation evidence.
 
     selftrain=dict(conf=c): first pass as usual; queries with a confident,
@@ -202,7 +216,7 @@ def graph_method(n_neigh=3, use_kr=True, use_lp=True, kr_args=None, lp_args=None
                             fit_labels=np.concatenate([lab, plab]))
         S, Q = sim[:n_q, n_q:], sim[:n_q, :n_q].copy()
         np.fill_diagonal(Q, -np.inf)
-        identities, A = R.max_per_identity(S, lab)
+        identities, A = (top2_per_identity if agg == "top2" else R.max_per_identity)(S, lab)
         nb = np.argsort(-Q, axis=1)[:, :n_neigh]
         nb_sim = np.take_along_axis(Q, nb, axis=1)
         twohop = np.full_like(A, -1.0)

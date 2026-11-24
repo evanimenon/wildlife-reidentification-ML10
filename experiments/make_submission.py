@@ -108,6 +108,14 @@ SETTINGS["v7"] = dict(split="encounter", pi=PROBE_NEW_SHARE, how="photo", policy
 SETTINGS["v8"] = SETTINGS["v7"]
 
 
+class Top20PriorShiftedPolicy(PriorShiftedPolicy):
+    """v9: the v7/v8 policy scoring the top 20 candidate animals instead of 10."""
+    top_k = 20
+
+
+SETTINGS["v9"] = {**SETTINGS["v7"], "policy_cls": Top20PriorShiftedPolicy}
+
+
 def versions():
     """Every submitted model, so each Kaggle CSV can be regenerated exactly."""
     from graph_rerank import graph_method
@@ -133,6 +141,9 @@ def versions():
         # v8: v7 with cleaner SIFT matching (RootSIFT + mutual nearest neighbours + ratio 0.8,
         #     RANSAC 8 px / 2000 iterations) and a noise floor of 3 inliers removed.
         "v8": sift_method(graph_method(), k=10, m=3, matcher="clean", offset=3),
+        # v9: v8 with wider SIFT coverage: the top 20 candidate animals (policy reads 20, see
+        #     SETTINGS), each matched on its 3 most similar photos plus up to 5 same-side photos.
+        "v9": sift_method(graph_method(), k=20, m=3, m_view=5, matcher="clean", offset=3),
     }
 
 

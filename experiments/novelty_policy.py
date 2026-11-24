@@ -46,11 +46,12 @@ def _sorted_top(scores, k):
     return order, np.take_along_axis(scores, order, axis=1)
 
 
-def query_features(scores, n_gallery, extra=None):
+def query_features(scores, n_gallery, extra=None, k=None):
     """Per query: best score, gap to 2nd, gap to the mean of 2nd-6th, log photos of best match.
 
     With SIFT evidence: strongest keypoint match among the top-K candidates, and for the best one.
     """
+    k = k or TOP_K
     order, top = _sorted_top(scores, 6)
     cols = [
         top[:, 0],
@@ -59,27 +60,28 @@ def query_features(scores, n_gallery, extra=None):
         np.log1p(n_gallery[order[:, 0]]),
     ]
     if extra and "sift" in extra:
-        korder, _ = _sorted_top(scores, TOP_K)
+        korder, _ = _sorted_top(scores, k)
         sift = np.log1p(np.take_along_axis(extra["sift"], korder, axis=1))
         cols += [sift.max(axis=1), sift[:, 0]]
     if extra and "has_view" in extra:
-        korder, _ = _sorted_top(scores, TOP_K)
+        korder, _ = _sorted_top(scores, k)
         hv = np.take_along_axis(extra["has_view"], korder, axis=1)
         vs = np.take_along_axis(extra["view_score"], korder, axis=1)
         best_view = np.where(hv > 0, vs, -1).max(axis=1)
         cols += [hv[:, 0], hv.mean(axis=1), np.maximum(best_view, 0), (best_view < 0).astype(float)]
     for key in sorted(k for k in (extra or {}) if k not in ("sift", "has_view", "view_score")):
-        korder, _ = _sorted_top(scores, TOP_K)
+        korder, _ = _sorted_top(scores, k)
         v = np.take_along_axis(extra[key], korder, axis=1)
         cols += [v[:, 0], v.max(axis=1)]  # generic extra evidence: at best candidate, and strongest
     return np.column_stack(cols)
 
 
-def candidate_features(scores, n_gallery, k=TOP_K, extra=None):
+def candidate_features(scores, n_gallery, k=None, extra=None):
     """Per (query, candidate): score, gap to best, log rank, log photos, gap to next candidate.
 
     With SIFT evidence: the candidate's keypoint match strength and its gap to the best one.
     """
+    k = k or TOP_K   # read at call time, so experiments can widen the candidate list
     order, top = _sorted_top(scores, k + 1)
     order, nxt, top = order[:, :k], top[:, 1:k + 1], top[:, :k]
     rank = np.broadcast_to(np.arange(1, k + 1), top.shape)
@@ -114,6 +116,7 @@ def _fit(pipeline, X, y, w):
 
 class ProbabilityPolicy:
     model_fn = staticmethod(lambda: _model())
+    top_k = TOP_K   # candidates per query the policy scores; animals below never reach the top 5
 
     def __init__(self, pi, how):
         self.pi, self.how = pi, how
@@ -125,10 +128,10 @@ class ProbabilityPolicy:
         w[~is_new] = (1 - self.pi) * R.group_weights(labels[~is_new], self.how)
         w *= len(w)  # sklearn is happier with weights around 1
 
-        self.new_model = _fit(self.model_fn(), query_features(scores, n_gallery, extra), is_new, w)
+        self.new_model = _fit(self.model_fn(), query_features(scores, n_gallery, extra, self.top_k), is_new, w)
 
         known = ~is_new
-        order, feats = candidate_features(scores[known], n_gallery,
+        order, feats = candidate_features(scores[known], n_gallery, self.top_k,
                                           extra={k: v[known] for k, v in (extra or {}).items()})
         correct = identities[order] == labels[known][:, None]
         wk = np.repeat(R.group_weights(labels[known], self.how) * known.sum(), order.shape[1])
@@ -136,8 +139,8 @@ class ProbabilityPolicy:
         return self
 
     def apply(self, scores, identities, n_gallery, extra=None):
-        p_new = self.new_model.predict_proba(query_features(scores, n_gallery, extra))[:, 1]
-        order, feats = candidate_features(scores, n_gallery, extra=extra)
+        p_new = self.new_model.predict_proba(query_features(scores, n_gallery, extra, self.top_k))[:, 1]
+        order, feats = candidate_features(scores, n_gallery, self.top_k, extra=extra)
         q = self.cand_model.predict_proba(feats.reshape(-1, feats.shape[-1]))[:, 1].reshape(order.shape)
         out = np.full(scores.shape, -1.0)  # animals outside the top-K never make the top 5
         np.put_along_axis(out, order, (1 - p_new)[:, None] * q, axis=1)
