@@ -174,7 +174,7 @@ def cache(kind="v1") -> PairCache:
 
 
 # ------------------------------------------------------------ harness method
-def sift_method(base, k=10, m=3, m_view=0, matcher="v1", offset=0):
+def sift_method(base, k=10, m=3, m_view=0, matcher="v1", offset=0, dense_k=0, dense_m=0):
     """Wrap a global-feature method: same scores, plus extra["sift"] for the top-k candidates.
 
     extra["sift"][i, j] = best RANSAC inlier count between query i and the m
@@ -184,6 +184,8 @@ def sift_method(base, k=10, m=3, m_view=0, matcher="v1", offset=0):
     matcher="clean" uses match_pair_clean (RootSIFT + mutual-NN, own cache);
     offset subtracts a noise floor: chance matches still give a few inliers
     (median 2 for wrong candidates with the clean matcher), so max(inliers - offset, 0).
+    dense_k > 0 also matches the dense_m most similar photos of each of the top
+    dense_k candidates (more chances to find a photo whose spots line up).
     """
     def method(ctx):
         identities, scores, *rest = base(ctx)
@@ -203,9 +205,9 @@ def sift_method(base, k=10, m=3, m_view=0, matcher="v1", offset=0):
         top = np.argsort(-scores, axis=1)[:, :k]
         plan = []  # (query i, identity j, gallery photo indices)
         for i in range(len(top)):
-            for j in top[i]:
+            for rank, j in enumerate(top[i]):
                 r = rows_of[j]
-                pick = r[np.argsort(-raw[i, r])[:m]]
+                pick = r[np.argsort(-raw[i, r])[:max(m, dense_m) if rank < dense_k else m]]
                 if m_view and qv[i] != "unk":
                     rv = r[gv[r] == qv[i]]
                     pick = np.union1d(pick, rv[np.argsort(-raw[i, rv])[:m_view]])

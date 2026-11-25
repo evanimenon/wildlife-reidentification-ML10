@@ -119,6 +119,7 @@ SETTINGS["v9"] = {**SETTINGS["v7"], "policy_cls": Top20PriorShiftedPolicy}
 SETTINGS["v10"] = SETTINGS["v9"]
 # v11: same v9 retrieval, with policy-training encounters formed at 0.9 similarity.
 SETTINGS["v11"] = {**SETTINGS["v9"], "encounter_sim": 0.9}
+SETTINGS["v12"] = SETTINGS["v9"]
 
 
 def versions():
@@ -154,6 +155,10 @@ def versions():
         "v10": sift_method(graph_method(side_centroid=True), k=20, m=3, m_view=5, matcher="clean", offset=3),
         # v11: same retrieval as v9; only the policy calibration split threshold changes to 0.9.
         "v11": sift_method(graph_method(), k=20, m=3, m_view=5, matcher="clean", offset=3),
+        # v12: v9 with denser SIFT: the top 5 candidate animals are matched on their 25 most
+        #      similar photos (was 3), so a photo whose spots line up is more likely to be found.
+        "v12": sift_method(graph_method(), k=20, m=3, m_view=5, matcher="clean", offset=3,
+                           dense_k=5, dense_m=25),
     }
 
 
