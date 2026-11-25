@@ -52,7 +52,9 @@ def fit_policy(method, policy_cls, train, X, species, pi, how, seeds, split=None
 
 
 def predict(method, policy_cls=ProbabilityPolicy, pi=R.HEADLINE["pi"], how=R.HEADLINE["how"],
-            seeds=R.DEFAULT_SEEDS, data=None, split="random"):
+            seeds=R.DEFAULT_SEEDS, data=None, split="random", encounter_sim=None):
+    if encounter_sim is not None:
+        R.ENCOUNTER_SIM = float(encounter_sim)
     train, test, X = data if data is not None else R.load()
     meta = pd.concat([train, test])
     preds = {}
@@ -115,6 +117,8 @@ class Top20PriorShiftedPolicy(PriorShiftedPolicy):
 
 SETTINGS["v9"] = {**SETTINGS["v7"], "policy_cls": Top20PriorShiftedPolicy}
 SETTINGS["v10"] = SETTINGS["v9"]
+# v11: same v9 retrieval, with policy-training encounters formed at 0.9 similarity.
+SETTINGS["v11"] = {**SETTINGS["v9"], "encounter_sim": 0.9}
 
 
 def versions():
@@ -148,6 +152,8 @@ def versions():
         # v10: v9 plus one policy feature: similarity to the animal's mean photo from the query's
         #      own flank (graph_rerank.side_centroid_sim). Scores and candidates are unchanged.
         "v10": sift_method(graph_method(side_centroid=True), k=20, m=3, m_view=5, matcher="clean", offset=3),
+        # v11: same retrieval as v9; only the policy calibration split threshold changes to 0.9.
+        "v11": sift_method(graph_method(), k=20, m=3, m_view=5, matcher="clean", offset=3),
     }
 
 
