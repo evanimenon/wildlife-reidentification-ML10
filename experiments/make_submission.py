@@ -115,11 +115,43 @@ class Top20PriorShiftedPolicy(PriorShiftedPolicy):
     top_k = 20
 
 
+class EqualProbEnsemblePolicy:
+    """Average calibrated candidate and new-animal probabilities from three members."""
+    def __init__(self, pi, how):
+        self.pi, self.how = pi, how
+
+    def fit(self, scores, identities, truth, is_new, labels, n_gallery, extra=None):
+        self.policies = []
+        extra = extra or {}
+        for j in range(3):
+            prefix = f"m{j}__"
+            member_extra = {k[len(prefix):]: v for k, v in extra.items() if k.startswith(prefix)}
+            policy = Top20PriorShiftedPolicy(self.pi, self.how)
+            policy.fit(member_extra["scores"], identities, truth, is_new, labels,
+                       n_gallery, extra={k: v for k, v in member_extra.items() if k != "scores"})
+            self.policies.append(policy)
+        return self
+
+    def apply(self, scores, identities, n_gallery, extra=None):
+        extra = extra or {}
+        member_scores, new_probs = [], []
+        for j, policy in enumerate(self.policies):
+            prefix = f"m{j}__"
+            member_extra = {k[len(prefix):]: v for k, v in extra.items() if k.startswith(prefix)}
+            known, p_new = policy.apply(member_extra["scores"], identities, n_gallery,
+                                        extra={k: v for k, v in member_extra.items() if k != "scores"})
+            # A candidate absent from a member's top 20 contributes zero probability.
+            member_scores.append(np.where(known >= 0, known, 0.0))
+            new_probs.append(p_new)
+        return np.mean(member_scores, axis=0), np.mean(new_probs, axis=0)
+
+
 SETTINGS["v9"] = {**SETTINGS["v7"], "policy_cls": Top20PriorShiftedPolicy}
 SETTINGS["v10"] = SETTINGS["v9"]
 # v11: same v9 retrieval, with policy-training encounters formed at 0.9 similarity.
 SETTINGS["v11"] = {**SETTINGS["v9"], "encounter_sim": 0.9}
 SETTINGS["v12"] = SETTINGS["v9"]
+SETTINGS["v13"] = {**SETTINGS["v9"], "policy_cls": EqualProbEnsemblePolicy}
 
 
 def versions():
@@ -128,6 +160,27 @@ def versions():
     from representations import combo_method
     from sift_match import sift_method
     from transductive import transductive_method
+    v9 = sift_method(graph_method(), k=20, m=3, m_view=5, matcher="clean", offset=3)
+    lowdim = sift_method(
+        graph_method(k_pca=512, power=0.5, k_lda=256, w_pca=0.5),
+        k=20, m=3, m_view=5, matcher="clean", offset=3)
+    top2_side = sift_method(
+        graph_method(agg="top2", side_centroid=True),
+        k=20, m=3, m_view=5, matcher="clean", offset=3)
+
+    def v13_ensemble(ctx):
+        outputs = [method(ctx) for method in (v9, lowdim, top2_side)]
+        identities = outputs[0][0]
+        extra = {}
+        for j, (member_ids, scores, *rest) in enumerate(outputs):
+            if not np.array_equal(identities, member_ids):
+                raise ValueError(f"v13 member {j} returned a different identity order")
+            extra[f"m{j}__scores"] = scores.astype(np.float32, copy=False)
+            for key, value in (rest[0] if rest else {}).items():
+                extra[f"m{j}__{key}"] = value
+        # Keep v9 scores for harness diagnostics; v13 policy uses each member's scores.
+        return identities, outputs[0][1], extra
+
     return {
         # v2: raw MiewID cosine, no viewpoint bonus, probability-ranked new_individual.
         "v2": R.cosine_method(bonus=0.0),
@@ -149,7 +202,7 @@ def versions():
         "v8": sift_method(graph_method(), k=10, m=3, matcher="clean", offset=3),
         # v9: v8 with wider SIFT coverage: the top 20 candidate animals (policy reads 20, see
         #     SETTINGS), each matched on its 3 most similar photos plus up to 5 same-side photos.
-        "v9": sift_method(graph_method(), k=20, m=3, m_view=5, matcher="clean", offset=3),
+        "v9": v9,
         # v10: v9 plus one policy feature: similarity to the animal's mean photo from the query's
         #      own flank (graph_rerank.side_centroid_sim). Scores and candidates are unchanged.
         "v10": sift_method(graph_method(side_centroid=True), k=20, m=3, m_view=5, matcher="clean", offset=3),
@@ -159,6 +212,11 @@ def versions():
         #      similar photos (was 3), so a photo whose spots line up is more likely to be found.
         "v12": sift_method(graph_method(), k=20, m=3, m_view=5, matcher="clean", offset=3,
                            dense_k=5, dense_m=25),
+        # v13: equal average of final calibrated probabilities from v9, a lower-dimensional
+        # PCA/LDA config, and top-2 aggregation plus side-centroid evidence. Encounter validation
+        # gain over v9: +0.0063 (seeds 5-6), +0.0027 (0-4), +0.0035 (10-14); pooled held-out
+        # seeds 0-4 and 10-14: +0.0031, 95% animal-bootstrap CI [+0.0009, +0.0050].
+        "v13": v13_ensemble,
     }
 
 
