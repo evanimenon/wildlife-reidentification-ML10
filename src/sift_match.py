@@ -44,8 +44,9 @@ import reid_eval as R  # noqa: E402
 
 RATIO = 0.8
 RANSAC_PX = 10.0
-SIFT_ROOT = R.data_dir().parent  # folder holding sift_features_{train,test}.npz
-CACHE_DIR = SIFT_ROOT / "cache"
+# folder holding sift_features_{train,test}.npz, and the folder for the pair caches
+SIFT_ROOT = Path(os.environ.get("REID_SIFT_DIR") or R.data_dir().parent)
+CACHE_DIR = Path(os.environ.get("REID_CACHE_DIR") or SIFT_ROOT / "cache")
 
 
 # ----------------------------------------------------------------- one pair
