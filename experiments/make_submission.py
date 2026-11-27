@@ -152,6 +152,8 @@ SETTINGS["v10"] = SETTINGS["v9"]
 SETTINGS["v11"] = {**SETTINGS["v9"], "encounter_sim": 0.9}
 SETTINGS["v12"] = SETTINGS["v9"]
 SETTINGS["v13"] = {**SETTINGS["v9"], "policy_cls": EqualProbEnsemblePolicy}
+SETTINGS["v18"] = SETTINGS["v13"]
+SETTINGS["v19"] = SETTINGS["v13"]
 
 
 def versions():
@@ -168,8 +170,13 @@ def versions():
         graph_method(agg="top2", side_centroid=True),
         k=20, m=3, m_view=5, matcher="clean", offset=3)
 
-    def v13_ensemble(ctx):
-        outputs = [method(ctx) for method in (v9, lowdim, top2_side)]
+    def ensemble(members):
+        def method(ctx):
+            return _ensemble(ctx, members)
+        return method
+
+    def _ensemble(ctx, members):
+        outputs = [method(ctx) for method in members]
         identities = outputs[0][0]
         extra = {}
         for j, (member_ids, scores, *rest) in enumerate(outputs):
@@ -180,6 +187,24 @@ def versions():
                 extra[f"m{j}__{key}"] = value
         # Keep v9 scores for harness diagnostics; v13 policy uses each member's scores.
         return identities, outputs[0][1], extra
+
+    v13_ensemble = ensemble((v9, lowdim, top2_side))
+    # v18 members: the same three, each with v12's denser SIFT (top 5 candidates x 25 photos).
+    dense = dict(k=20, m=3, m_view=5, matcher="clean", offset=3, dense_k=5, dense_m=25)
+    v18_ensemble = ensemble((
+        sift_method(graph_method(), **dense),
+        sift_method(graph_method(k_pca=512, power=0.5, k_lda=256, w_pca=0.5), **dense),
+        sift_method(graph_method(agg="top2", side_centroid=True), **dense)))
+
+    from lnbnn import lnbnn_fuse
+
+    def v19_ensemble(w=0.4):
+        # v19 members: v18's three, with LNBNN keypoint evidence added to the leopard scores
+        # before SIFT picks its candidates (experiments/lnbnn.py).
+        return ensemble((
+            sift_method(lnbnn_fuse(graph_method(), w), **dense),
+            sift_method(lnbnn_fuse(graph_method(k_pca=512, power=0.5, k_lda=256, w_pca=0.5), w), **dense),
+            sift_method(lnbnn_fuse(graph_method(agg="top2", side_centroid=True), w), **dense)))
 
     return {
         # v2: raw MiewID cosine, no viewpoint bonus, probability-ranked new_individual.
@@ -217,6 +242,13 @@ def versions():
         # gain over v9: +0.0063 (seeds 5-6), +0.0027 (0-4), +0.0035 (10-14); pooled held-out
         # seeds 0-4 and 10-14: +0.0031, 95% animal-bootstrap CI [+0.0009, +0.0050].
         "v13": v13_ensemble,
+        # v18: v13's equal-probability ensemble with v12's denser SIFT in every member.
+        "v18": v18_ensemble,
+        # v19: v18 + LNBNN (HotSpotter, Crall et al. 2013) keypoint evidence on leopards:
+        #      every query keypoint votes for its nearest gallery keypoints over the whole gallery.
+        #      Weight 0.4 chosen on seeds 5-6 (0.1: +0.0076, 0.2: +0.0097, 0.4: +0.0105 over v18).
+        #      Held out: seeds 0-4 +0.0080 [+0.0052, +0.0111], 10-14 +0.0097 [+0.0061, +0.0137].
+        "v19": v19_ensemble(),
     }
 
 
