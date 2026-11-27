@@ -78,8 +78,13 @@ def neighbours(species):
     return {i: p for p, i in enumerate(ids)}, starts, nbr, dist
 
 
-def lnbnn_scores(ctx, identities, k=K):
-    """(lnb, lnb_img), each (queries, identities): LNBNN evidence against ctx's gallery."""
+def lnbnn_scores(ctx, identities, k=K, bg_animals=0, bg_ratio=1.1, bg_depth=10):
+    """(lnb, lnb_img), each (queries, identities): LNBNN evidence against ctx's gallery.
+
+    bg_animals > 0 drops "background" keypoints before voting: a keypoint whose first bg_depth
+    gallery neighbours include >= bg_animals different animals within bg_ratio x its nearest
+    distance matches everything equally (scenery, generic fur), so it says nothing about identity.
+    """
     pos, starts, nbr, dist = neighbours(ctx.species)
     n_photos = len(starts) - 1
     g_ids = ctx.meta.loc[ctx.gallery, "id"].to_numpy(str)
@@ -99,6 +104,13 @@ def lnbnn_scores(ctx, identities, k=K):
             continue
         valid = (nb >= 0) & in_gal[np.maximum(nb, 0)]
         rank = np.cumsum(valid, axis=1)
+        if bg_animals:
+            d1 = np.where(valid, d, np.inf).min(axis=1, keepdims=True)
+            near = valid & (rank <= bg_depth) & (d <= bg_ratio * d1)
+            an = np.sort(np.where(near, photo_animal[np.maximum(nb, 0)], -1), axis=1)
+            distinct = ((an[:, 1:] != an[:, :-1]) & (an[:, 1:] >= 0)).sum(axis=1) + (an[:, 0] >= 0)
+            keep = distinct < bg_animals
+            valid &= keep[:, None]
         has_norm = (valid & (rank == k + 1)).any(axis=1)
         norm = np.where(has_norm, np.where(valid & (rank == k + 1), d, 0).sum(axis=1), d[:, -1])
         vote = valid & (rank <= k)
@@ -132,7 +144,7 @@ def lnbnn_method(base, keys=("lnb", "lnb_img"), members=0):
     return method
 
 
-def lnbnn_fuse(base, w=0.2, species=("leopard",)):
+def lnbnn_fuse(base, w=0.2, species=("leopard",), **score_args):
     """Add w * LNBNN photo-level evidence to the base scores (before SIFT candidate selection).
 
     The evidence is log1p(lnb_img) divided by the query's largest value, so it lies in [0, 1]
@@ -141,10 +153,11 @@ def lnbnn_fuse(base, w=0.2, species=("leopard",)):
     """
     def method(ctx):
         ids, sc, *rest = base(ctx)
-        if ctx.species not in species or w == 0:
+        ws = w.get(ctx.species, 0) if isinstance(w, dict) else (w if ctx.species in species else 0)
+        if ws == 0:
             return (ids, sc, *rest)
-        _, img = lnbnn_scores(ctx, ids)
+        _, img = lnbnn_scores(ctx, ids, **score_args)
         rel = np.log1p(img)
         rel = rel / np.maximum(rel.max(axis=1, keepdims=True), 1e-6)
-        return (ids, (sc + w * rel).astype(sc.dtype), *rest)
+        return (ids, (sc + ws * rel).astype(sc.dtype), *rest)
     return method

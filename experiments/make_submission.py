@@ -154,6 +154,7 @@ SETTINGS["v12"] = SETTINGS["v9"]
 SETTINGS["v13"] = {**SETTINGS["v9"], "policy_cls": EqualProbEnsemblePolicy}
 SETTINGS["v18"] = SETTINGS["v13"]
 SETTINGS["v19"] = SETTINGS["v13"]
+SETTINGS["v20"] = SETTINGS["v13"]
 
 
 def versions():
@@ -249,6 +250,10 @@ def versions():
         #      Weight 0.4 chosen on seeds 5-6 (0.1: +0.0076, 0.2: +0.0097, 0.4: +0.0105 over v18).
         #      Held out: seeds 0-4 +0.0080 [+0.0052, +0.0111], 10-14 +0.0097 [+0.0061, +0.0137].
         "v19": v19_ensemble(),
+        # v20: v19 + LNBNN on hyenas at a small weight (alone it is weak on hyena coats, but it
+        #      breaks near-ties). Hyena weight on seeds 5-6 vs v19: 0.05 +0.0023, 0.1 +0.0033;
+        #      held out: seeds 0-4 +0.0013 [-0.0006, +0.0032], 10-14 +0.0026 [+0.0006, +0.0049].
+        "v20": v19_ensemble({"leopard": 0.4, "hyena": 0.1}),
     }
 
 
