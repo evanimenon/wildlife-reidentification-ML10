@@ -25,7 +25,7 @@ are fitted only on calibration queries. Samples are weighted so that new
 animals make up a share pi of the total weight and each animal counts once,
 matching the headline metric.
 
-Run:  python3 experiments/novelty_policy.py
+Run:  python3 src/novelty_policy.py
 """
 import sys
 from pathlib import Path

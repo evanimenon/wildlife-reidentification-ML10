@@ -5,6 +5,7 @@ Known-identity validation only. Uses the max-per-identity aggregation supported
 by prior experiments. PCA is fitted without labels on the training descriptors
 only. No submission file is read or modified.
 """
+import os
 from pathlib import Path
 import sys
 import warnings
@@ -20,7 +21,8 @@ except ImportError:
         "python3 -m pip install scikit-learn"
     )
 
-DATA_DIR = Path.home() / "Desktop/projectwild3/reid_student_data_main"
+DATA_DIR = Path(os.environ.get("WILDLIFE_DATA_DIR")
+                or Path(__file__).resolve().parents[1] / "projectwild3" / "reid_student_data_main")
 SEEDS = (11, 42, 73)
 NEW_ID_FRAC = 0.12
 KNOWN_QUERY_FRAC = 0.25

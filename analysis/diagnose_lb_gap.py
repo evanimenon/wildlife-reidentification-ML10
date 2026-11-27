@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "baselines"))
 import wildlife_baseline as wb  # noqa: E402
 
 NEW = wb.NEW_LABEL

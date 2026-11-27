@@ -9,6 +9,7 @@
   queries, then evaluates on disjoint queries at several controlled unseen rates.
 - Does not create or modify any submission file.
 """
+import os
 from pathlib import Path
 import warnings
 
@@ -16,7 +17,8 @@ import numpy as np
 import pandas as pd
 from sklearn.decomposition import PCA
 
-DATA_DIR = Path.home() / "Desktop/projectwild3/reid_student_data_main"
+DATA_DIR = Path(os.environ.get("WILDLIFE_DATA_DIR")
+                or Path(__file__).resolve().parents[1] / "projectwild3" / "reid_student_data_main")
 SEEDS = (11, 42, 73)
 UNSEEN_ID_FRACTION_CAL = 0.12
 UNSEEN_ID_FRACTION_EVAL = 0.12

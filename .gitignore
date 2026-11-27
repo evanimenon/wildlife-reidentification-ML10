@@ -12,3 +12,7 @@ __pycache__/
 *.png
 train_images_hyena/
 train_images_leopard/
+
+# Kaggle submissions are kept in the repo
+!submissions/*.csv
+!analysis/results/*.csv

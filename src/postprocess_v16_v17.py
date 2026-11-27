@@ -1,6 +1,6 @@
 """Post-processing of finished submission CSVs (no model refit): twin hedge and tail fusion.
 
-    python3 experiments/postprocess_v16_v17.py --dir projectwild3/reid_student_data_main
+    python3 src/postprocess_v16_v17.py --dir submissions
 
 Reads submission_v13.csv (base), submission_v9.csv and submission_v11.csv from --dir and writes
 

@@ -25,7 +25,7 @@ mix{w}_lda{k}  similarity = w * raw cosine + (1 - w) * LDA cosine. LDA is
                animals, and in the test set every animal LDA trains on is
                also in the gallery, so this mainly guards against overfitting).
 
-Run:  python3 experiments/representations.py
+Run:  python3 src/representations.py
 """
 import sys
 import warnings

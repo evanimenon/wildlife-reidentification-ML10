@@ -3,7 +3,7 @@
 Every method (raw features, PCA, LDA, SIFT re-ranking, ...) should be scored with
 this file so that results are comparable. Run it directly to evaluate the baseline:
 
-    python3 experiments/reid_eval.py
+    python3 src/reid_eval.py
 
 Why this exists (see diagnose_lb_gap.py): the original validation reported 0.830
 but Kaggle gave 0.738. The main reason is that a handful of leopards with hundreds

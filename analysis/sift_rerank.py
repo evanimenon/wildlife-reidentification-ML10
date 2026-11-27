@@ -1,12 +1,12 @@
 """Step 5 experiments: SIFT and viewpoint evidence on top of v3.
 
-    python3 experiments/sift_rerank.py
+    python3 analysis/sift_rerank.py
 """
 import sys
 import warnings
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 warnings.filterwarnings("ignore")
 import reid_eval as R  # noqa: E402
 from novelty_policy import ProbabilityPolicy  # noqa: E402

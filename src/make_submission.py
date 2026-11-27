@@ -1,6 +1,6 @@
 """Build a Kaggle submission CSV from any harness method + new_individual policy.
 
-    python3 experiments/make_submission.py v3         # writes submission_v3.csv
+    python3 src/make_submission.py v3         # writes submissions/submission_v3.csv
 
 How the policy is fitted for the real test set: the policy needs labelled
 queries (known and new animals) to learn from. We take the harness splits of
@@ -92,7 +92,8 @@ def write(preds, name, data=None):
         assert all(l in valid for l in labels), image_id
         prefix = "HYE" if species_of[image_id] == "hyena" else "LEO"
         assert all(l == R.NEW or l.startswith(prefix) for l in labels), image_id
-    out = R.data_dir() / name
+    out = Path(__file__).resolve().parents[1] / "submissions" / name
+    out.parent.mkdir(exist_ok=True)
     sample.to_csv(out, index=False)
     print(f"Wrote {out} ({len(sample)} rows, format checks passed)")
 
@@ -201,7 +202,7 @@ def versions():
 
     def v19_ensemble(w=0.4):
         # v19 members: v18's three, with LNBNN keypoint evidence added to the leopard scores
-        # before SIFT picks its candidates (experiments/lnbnn.py).
+        # before SIFT picks its candidates (src/lnbnn.py).
         return ensemble((
             sift_method(lnbnn_fuse(graph_method(), w), **dense),
             sift_method(lnbnn_fuse(graph_method(k_pca=512, power=0.5, k_lda=256, w_pca=0.5), w), **dense),

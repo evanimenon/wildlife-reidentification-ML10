@@ -1,6 +1,6 @@
 """Data-quality audit: training photos that look more like a different animal.
 
-    python3 experiments/data_audit.py      # prints the audit, writes data_audit.csv
+    python3 analysis/data_audit.py      # prints the audit, writes data_audit.csv
 
 For every training photo we compare its best cosine similarity to another photo
 of its OWN animal with its best similarity to any OTHER animal.
@@ -31,7 +31,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import reid_eval as R  # noqa: E402
 
 
